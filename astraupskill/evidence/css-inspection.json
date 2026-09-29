@@ -1,0 +1,12 @@
+{
+  "passed": true,
+  "selectors": [
+    ".bg-accent-500",
+    ".shadow-soft",
+    "#0e89ff"
+  ],
+  "files": {
+    ".next/static/css/d6834dced99b7dcd.css": "37bcad6c8cfcac96667120c86f71c5ce04912fb89f466e1044a285f7b7e579f3"
+  },
+  "scope": "Generated stylesheet inspection, not browser visual verification."
+}
