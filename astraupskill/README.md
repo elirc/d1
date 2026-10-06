@@ -2,12 +2,9 @@
 
 This course follows the D1 Next/Socket.IO board from the project source. The central rule is that identity, board authorization, room membership, and database mutation are separate boundaries. A socket is allowed to join a room only after `loadBoardSnapshot(boardId)` succeeds for the current session user. The card patch boundary then preserves the difference between an omitted property and an explicit `null`.
 
-Read the chapters in order: [01 map](01-CODEBASE-MAP.md), [02 concepts](02-CONCEPTS.md), [03 worked change](03-WORKED-CHANGE.md), [04 testing](04-TESTING-AND-DEBUGGING.md), [05 practice](05-PRACTICE.md), [06 solutions](06-SOLUTIONS-AND-REVIEW.md), [07 trace lab](07-TRACE-LAB.md), and [VERIFICATION](VERIFICATION.md). The runnable regression is `tests/socket-actions.test.ts`; its `FakeSocket` records handlers, rooms, presence, broadcasts, and errors without opening a server or database connection. The service helper `buildCardUpdateSet` is exercised as the exact Drizzle `.set(...)` argument builder.
+Read the chapters in order: [01 map](01-CODEBASE-MAP.md), [02 concepts](02-CONCEPTS.md), [03 worked change](03-WORKED-CHANGE.md), [04 testing](04-TESTING-AND-DEBUGGING.md), [05 practice](05-PRACTICE.md), [06 solutions](06-SOLUTIONS-AND-REVIEW.md), [07 trace lab](07-TRACE-LAB.md), and [VERIFICATION](VERIFICATION.md). There are two runnable test files (12 `test(...)` cases, both listed in `package.json` `scripts.test`): `tests/socket-actions.test.ts` (4 cases) uses a `FakeSocket` that records handlers, rooms, presence, broadcasts, and errors without opening a server or database connection, and also exercises `buildCardUpdateSet` as the exact Drizzle `.set(...)` argument builder; `tests/card-move-position.test.ts` (8 cases) exercises `resolveMoveInsertionPoint` against an in-memory repository fake.
 
-The implementation also checks move destinations against the board and rejects neighbors outside the destination column. Board event version allocation uses the transaction connection and increments the board row atomically. Those changes improve the source contract, but the checks do not certify PostgreSQL isolation, Redis presence, an outbox dispatcher, or a production authentication provider. `getSessionUser` remains an integration boundary: Next HTTP requests use getSessionUser to read headers; the custom socket server passes handshake headers to getSessionUserFromHeaders. The unit test injects a deterministic user. These demo headers are not authenticated cookies or a production session verifier. No real credentials or project data belong in these exercises.
-
-
-The examples deliberately show both accepted and rejected paths, which makes them useful when a reviewer needs to distinguish a transport regression from a persistence regression. Each proposed integration follow-up is labeled so a passing unit run is never inflated into a production guarantee.
+The implementation also checks move destinations against the board and rejects neighbors outside the destination column. Board event version allocation increments the board row atomically (`appendBoardEvent`, `src/lib/services/board-service.ts:84-136`); it runs on the transaction connection in `createCard`, `moveCard` and `updateCardDetails`, but `archiveCard`, `restoreCard`, `createTemplate`, `applyTemplate` and `updateRole` still pass the shared `db` handle with no enclosing transaction (lines 521, 572, 615, 646, 678). Those changes improve the source contract, but the checks do not certify PostgreSQL isolation, Redis presence, an outbox dispatcher, or a production authentication provider. `getSessionUser` remains an integration boundary: Next HTTP requests use getSessionUser to read headers; the custom socket server passes handshake headers to getSessionUserFromHeaders. The unit test injects a deterministic user. These demo headers are not authenticated cookies or a production session verifier. No real credentials or project data belong in these exercises.
 
 ## Before you start
 
@@ -26,7 +23,7 @@ the module to construct.
 | 02-CONCEPTS | 60 min |
 | 03-WORKED-CHANGE | 60 min |
 | 04-TESTING-AND-DEBUGGING (incl. the failure lab) | 60 min |
-| 05-PRACTICE (9 exercises) | 3 h |
+| 05-PRACTICE (14 exercises; 11-14 are code-reading reviews of open defects) | 3-4 h |
 | 06-SOLUTIONS-AND-REVIEW | 45 min |
 | 07-TRACE-LAB + VERIFICATION | 45 min |
 

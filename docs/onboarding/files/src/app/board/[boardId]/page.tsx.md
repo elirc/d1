@@ -11,7 +11,7 @@ It is a clean example of server-first composition in App Router and shows where 
   - Resolves route params, loads session user, loads board data, and returns a typed component prop.
 
 ## How It Works
-- Uses `await props.params` because the route param may be async in this framework setup.
+- Types `params` as a `Promise` and awaits it. That is the Next 15 convention; on the installed Next 14.2.30 `params` is a plain object, and `await` on a non-promise simply returns it, so the code works on both.
 - Calls `getSessionUser()` from service layer.
 - Calls `loadBoardSnapshot(boardId, user.id)` from domain service.
 - Renders `<BoardSurface initialBoard={snapshot} boardId={...} />` so the page can render immediately with server-fetched state.
@@ -23,7 +23,7 @@ It is a clean example of server-first composition in App Router and shows where 
 
 ## Important Design Choices
 - Keeps heavy logic in services rather than component-level code.
-- Uses server data fetching to reduce client bootstrap delay and avoid duplicate initial fetch on load.
+- Uses server data fetching so the first paint has data. Note that `useBoardSocket` then sends `board:join`, which loads the snapshot a second time and replaces it via `board:state`.
 - Relies on per-request user resolution in a helper instead of React context.
 
 ## Things A Junior Dev Should Notice

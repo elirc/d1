@@ -23,14 +23,14 @@ Most correctness and business semantics live here. If this file is wrong, the wh
 
 ## How It Works
 - All mutating operations check actor role via `getBoardRoleForUser` and dedicated assertions (`canEdit`, `canMove`).
-- Board operations use Drizzle transactions for multi-step writes.
+- `createBoard`, `createCard`, `moveCard` and `updateCardDetails` use `db.transaction`; `archiveCard`, `restoreCard`, `createTemplate`, `applyTemplate` and `updateRole` do not, and pass the shared `db` to `appendBoardEvent` (lines 521, 572, 615, 646, 678).
 - Mutations mostly:
   - verify membership/targets
   - compute ordering (`rankAfter`, `rankBetween`)
   - write entity row(s)
   - write event row and maybe outbox records via `appendBoardEvent`.
 - Concurrency handling is version-based:
-  - expected board version and expected card version can throw `DomainConflictError` when stale.
+  - expected card version can throw `DomainConflictError` when stale. The expected *board* version check (lines 350-364) compares the client's board version with `card.version`, a different counter - treat it as a known defect, not a working guard.
   - Move/update returns conflict errors instead of silent overwrite.
 - `loadBoardSnapshot` composes list queries and rehydrates columns + cards in memory.
 
@@ -48,8 +48,9 @@ Most correctness and business semantics live here. If this file is wrong, the wh
 - `rankAfter` and `rankBetween` allow stable ordering in drag/drop without full renumbering.
 
 ## Things A Junior Dev Should Notice
-- `appendBoardEvent` increments board version regardless of mutation outcome? It runs after the mutation and inside the same transaction, so version and history should stay in sync.
-- `moveCard` checks expected versions and still computes rank relative to current target column state.
+- `appendBoardEvent` (lines 84-136) increments the board version with `version + 1 ... RETURNING` and inserts the event and outbox rows on whatever executor it is given. Version and history stay in sync only on the three transactional paths.
+- `moveCard` delegates neighbor lookup to `resolveMoveInsertionPoint` (`card-move-position.ts`), which rejects a neighbor outside the destination column, and guards the UPDATE with `eq(cards.version, card.version)` (line 410).
+- `restoreCard` accepts an `overrideColumnId` without checking it belongs to the board (lines 546-548), and neither archive nor restore bumps `cards.version`.
 - `restoreCard` defaults to first available column if original target is missing.
 - `toCardPayload` uses `unknown` to avoid forcing strict event payload typing.
 

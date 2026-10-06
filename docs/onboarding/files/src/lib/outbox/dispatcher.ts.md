@@ -39,7 +39,7 @@ It demonstrates a common reliability pattern: write intent and event data in the
 - A transient network issue can delay all webhook fan-out to a board until retries progress.
 
 ## Code Review Lens
-- Correctness risks: missing non-2xx handling and no explicit request timeout could hang long calls.
+- Correctness risks: non-2xx responses are treated as failures (lines 32-34), but there is no request timeout, so one hanging endpoint stalls the rest of the batch; and the select (lines 13-17) takes no row lock, so two server processes can deliver the same row.
 - Edge cases: `nextAttemptAt` can shift aggressively for high attempt counts due to cap behavior.
 - Security: POST body includes event payload directly; target URL trust model is implicit.
 - Maintainability: backoff policy is hardcoded and not configurable per board/subscription.

@@ -1,6 +1,6 @@
 # 04: test the boundaries without a live service
 
-The D1 regression uses Node's built-in test runner with `tsx`: `npm run test` invokes `node --import tsx --test tests/socket-actions.test.ts`. `FakeSocket.handlers` stores the actual registered callbacks. `trigger` awaits the callback, so an async rejection would fail the test rather than disappear in an unhandled promise. The fixture records `joined`, `left`, `emitted`, and `broadcasts`; presence is an array supplied through `touchPresence` and returned by `listPresence`.
+The D1 regression uses Node's built-in test runner with `tsx`: `npm run test` invokes `node --import tsx --test tests/socket-actions.test.ts tests/card-move-position.test.ts` (exact command below). `FakeSocket.handlers` stores the actual registered callbacks. `trigger` awaits the callback, so an async rejection would fail the test rather than disappear in an unhandled promise. (Most handlers are wrapped by `onAsync`, `src/lib/socket/actions.ts:103-111`, which already catches and converts a rejection into `board:error` - so in practice a thrown service error shows up as an emitted event, not a test failure.) The fixture records `joined`, `left`, `emitted`, and `broadcasts`; presence is an array supplied through `touchPresence` and returned by `listPresence`.
 
 Test setup imports `BoardSocketDependencies` as a type and dynamically imports `registerBoardSocket` after setting a dummy `DATABASE_URL`. The registration call receives a fixture user, a controlled snapshot loader, and no-op or recording functions for presence. This is significant: the test is not calling a copied handler or a production server. It reaches the same event registration code the server uses and proves which injected calls occur.
 
@@ -22,7 +22,9 @@ npm run test
 ## The injection seam, in code
 
 The test never re-implements the handler. It hands fakes to the real
-`registerBoardSocket` (`tests/socket-actions.test.ts:38-55`):
+`registerBoardSocket` (`tests/socket-actions.test.ts:39-55`; abridged - the real
+function also declares `let loadCount = 0; const presence: any[] = [];` and
+returns `{ presence, getLoadCount }`):
 
 ~~~ts
 async function register(socket: FakeSocket, overrides: Partial<BoardSocketDependencies> = {}) {
@@ -71,9 +73,18 @@ compare.
    update.description = patch.description ?? undefined;
    ~~~
 
-   Run `npm test`. Expect the persistence-argument test to fail on the
-   explicit-clear case: the set object no longer carries `description: null`,
-   so a user clearing a description silently keeps the old text. Restore it.
+   Run `npm test`. Expect the persistence-argument test (the fourth case in
+   `tests/socket-actions.test.ts`) to fail - but on its **first** assertion,
+   the title-only case, not the explicit-clear case. The unconditional
+   assignment now puts an own `description: undefined` key on every set
+   object, and `assert.deepEqual` from `node:assert/strict` treats
+   `{description: undefined, title, ...}` as different from `{title, ...}`.
+   The diff shows `+   description: undefined`. If you comment out that first
+   assertion and rerun, the explicit-clear assertion fails too, because
+   `null ?? undefined` is `undefined`: a user clearing a description would
+   silently keep the old text. Two different bugs from one line. Restore it.
+   (Verified 2026-10-06 by running the original test body against the mutated
+   helper.)
 
 2. **Break the authorization order.** In `src/lib/socket/actions.ts`, move the
    `socket.join(...)` / `touchPresence(...)` calls *above* the
@@ -83,9 +94,14 @@ compare.
 
 3. **Break board scoping on moves.** In
    `src/lib/services/card-move-position.ts`, delete the `targetIndex < 0`
-   guard. Run `npm test`. Expect three failures in
-   `tests/card-move-position.test.ts`, one per scoping rule (other column,
-   other board, archived card). Restore it.
+   guard. Run `npm test`. Expect **four** failures in
+   `tests/card-move-position.test.ts`: one per scoping rule (other column,
+   other board, archived card) plus "a rejected move leaves the fake
+   repository unchanged", which also relies on `assert.throws`. The four
+   positive-path cases keep passing - without the guard, an unknown neighbor
+   silently yields `{ left: undefined, right: <first key> }` and the card is
+   placed at the top of the column instead of being rejected. (Verified
+   2026-10-06: 4 pass / 4 fail.) Restore it.
 
 A guard you have never watched fail is a guard you are trusting on faith.
 This lab converts three of them into things you have seen with your own eyes.

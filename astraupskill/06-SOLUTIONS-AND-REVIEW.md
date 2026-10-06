@@ -1,151 +1,14 @@
 # 06: Complete solutions and review
 
-The complete checked-in regression module below supplies the imports, FakeSocket class, snapshot function, registration fixture and all four tests. These are the actual executed cases, copied from tests/socket-actions.test.ts after source freeze. Read the file in place or use the excerpt to understand each helper; do not append a second copy of its declarations to the same file. The package test command selects that existing file explicitly.
+The checked-in regression module is `tests/socket-actions.test.ts` (133 lines): imports and the `FakeSocket` class at lines 1-31, the fixture `user` and `snapshot()` at 33-37, `register()` at 39-55, and the four tests at 57-79, 81-100, 102-123 and 125-133. Read it in place rather than from a copy here - an earlier version of this chapter pasted the whole file, which only invited drift. The second file, `tests/card-move-position.test.ts` (96 lines), holds the `FakeCardRepository` and eight move-position cases. Together that is the 12-case suite `npm test` runs.
 
-Exercises1 and2 map to the first two tests. The fake logs calls rather than implementing a real room adapter. A failed initial join must record no join or presence write; a failed replacement must not record a leave. Heartbeat before membership must report an error with no touchPresence call, and leave/disconnect must call cleanup. The arrays intentionally retain history, so their lengths describe observations rather than current production membership counts.
+Exercises 1 and 2 map to the first two tests. The fake logs calls rather than implementing a real room adapter. A failed initial join must record no join or presence write; a failed replacement must not record a leave. Heartbeat before membership must report an error with no touchPresence call, and leave/disconnect must call cleanup. The arrays intentionally retain history, so their lengths describe observations rather than current production membership counts.
 
-Exercise3 maps to the third test. The captured patch objects show three different meanings: omission, explicit null, and a valid Date. The two invalid requests must leave the number of service calls unchanged. Exercise5 maps to the fourth test, which checks the exact argument object produced by the helper used in Drizzle .set. It proves no own dueAt key for omission and an explicit null for clearing. The helper itself does not execute SQL or validate an entire API request.
+Exercise 3 maps to the third test. The captured patch objects show three different meanings: omission, explicit null, and a valid Date. The two invalid requests must leave the number of service calls unchanged. Exercise 5 maps to the fourth test, which checks the exact argument object produced by the helper used in Drizzle .set. It proves no own dueAt key for omission and an explicit null for clearing. The helper itself does not execute SQL or validate an entire API request.
 
-```ts
-import assert from "node:assert/strict";
-import test from "node:test";
-import type { Socket } from "socket.io";
-import type { BoardSocketDependencies } from "../src/lib/socket/actions";
-import { buildCardUpdateSet } from "../src/lib/services/card-update-set";
+## Exercise 4: proposed handler extension
 
-class FakeSocket {
-  handlers = new Map<string, (payload?: any) => unknown>();
-  joined: string[] = [];
-  left: string[] = [];
-  emitted: Array<{ event: string; payload: any }> = [];
-  broadcasts: Array<{ room: string; event: string; payload: any }> = [];
-
-  on(event: string, handler: (payload?: any) => unknown) {
-    this.handlers.set(event, handler);
-    return this;
-  }
-
-  async join(room: string) { this.joined.push(room); }
-  async leave(room: string) { this.left.push(room); }
-  emit(event: string, payload: any) { this.emitted.push({ event, payload }); return this; }
-  to(room: string) {
-    return { emit: (event: string, payload: any) => { this.broadcasts.push({ room, event, payload }); return this; } };
-  }
-
-  async trigger(event: string, payload?: any) {
-    const handler = this.handlers.get(event);
-    assert.ok(handler, `missing handler ${event}`);
-    await handler(payload);
-  }
-}
-
-const user = { id: "user-1", name: "Maya", email: "maya@example.test", avatarUrl: null };
-
-function snapshot(boardId: string) {
-  return { id: boardId, title: "Board", description: null, version: 3, isArchived: false, columns: [] };
-}
-
-async function register(socket: FakeSocket, overrides: Partial<BoardSocketDependencies> = {}) {
-  process.env.DATABASE_URL ??= "postgres://test:test@localhost:5432/test";
-  const { registerBoardSocket } = await import("../src/lib/socket/actions.ts");
-  let loadCount = 0;
-  const presence: any[] = [];
-  const deps: BoardSocketDependencies = {
-    getSessionUser: async () => user,
-    loadBoardSnapshot: async (boardId) => { loadCount += 1; return snapshot(boardId); },
-    listAuditLog: async () => [],
-    touchPresence: (value) => { presence.push(value); },
-    removePresence: () => undefined,
-    listPresence: () => presence,
-    ...overrides,
-  };
-  await registerBoardSocket(socket as unknown as Socket, deps);
-  return { presence, getLoadCount: () => loadCount };
-}
-
-test("board join authorizes before room membership and preserves a valid room on failed replacement", async () => {
-  const socket = new FakeSocket();
-  const allowed = new Set(["board-a"]);
-  const state = await register(socket, {
-    loadBoardSnapshot: async (boardId) => {
-      if (!allowed.has(boardId)) throw new Error("Board access denied");
-      return snapshot(boardId);
-    },
-  });
-
-  await socket.trigger("board:join", { boardId: "board-secret" });
-  assert.deepEqual(socket.joined, []);
-  assert.equal(state.presence.length, 0);
-  assert.equal(socket.emitted.at(-1)?.event, "board:error");
-
-  await socket.trigger("board:join", { boardId: "board-a" });
-  assert.deepEqual(socket.joined, ["board:board-a"]);
-  assert.equal(state.presence.length, 1);
-  await socket.trigger("board:join", { boardId: "board-secret" });
-  assert.deepEqual(socket.joined, ["board:board-a"]);
-  assert.deepEqual(socket.left, []);
-  assert.equal(state.presence.length, 1);
-});
-
-test("heartbeat requires membership and leave/disconnect clean every joined board", async () => {
-  const socket = new FakeSocket();
-  const removed: string[] = [];
-  const state = await register(socket, {
-    removePresence: (boardId) => { removed.push(boardId); },
-  });
-  await socket.trigger("board:heartbeat", { boardId: "board-x", cursor: { x: 1, y: 2 } });
-  assert.equal(state.presence.length, 0);
-  assert.equal(socket.emitted.at(-1)?.event, "board:error");
-  await socket.trigger("board:join", { boardId: "board-a" });
-  await socket.trigger("board:heartbeat", { boardId: "board-a", cursor: { x: 1, y: 2 } });
-  assert.equal(state.presence.length, 2);
-  await socket.trigger("board:leave", { boardId: "board-a" });
-  assert.deepEqual(socket.left, ["board:board-a"]);
-  assert.deepEqual(removed, ["board-a"]);
-
-  await socket.trigger("board:join", { boardId: "board-a" });
-  await socket.trigger("disconnect");
-  assert.deepEqual(removed, ["board-a", "board-a"]);
-});
-
-test("card update preserves omitted dueAt, accepts null/date, and rejects unknown or malformed patches", async () => {
-  const socket = new FakeSocket();
-  const patches: unknown[] = [];
-  let updates = 0;
-  await register(socket, {
-    updateCardDetails: async (value) => {
-      updates += 1;
-      patches.push(value.patch);
-      return { updated: { id: value.cardId, version: 2 }, version: 4 };
-    },
-  });
-  await socket.trigger("card:update", { boardId: "board-a", cardId: "card-1", expectedVersion: 1, patch: { title: "Renamed" } });
-  await socket.trigger("card:update", { boardId: "board-a", cardId: "card-1", expectedVersion: 2, patch: { dueAt: null } });
-  await socket.trigger("card:update", { boardId: "board-a", cardId: "card-1", expectedVersion: 3, patch: { dueAt: "2030-01-01T00:00:00.000Z" } });
-  assert.deepEqual(patches[0], { title: "Renamed" });
-  assert.deepEqual(patches[1], { dueAt: null });
-  assert.equal((patches[2] as { dueAt: Date }).dueAt.toISOString(), "2030-01-01T00:00:00.000Z");
-  await socket.trigger("card:update", { boardId: "board-a", cardId: "card-1", expectedVersion: 4, patch: { dueAt: "not-a-date" } });
-  await socket.trigger("card:update", { boardId: "board-a", cardId: "card-1", expectedVersion: 4, patch: { isArchived: true } });
-  assert.equal(updates, 3);
-  assert.equal(socket.emitted.filter((x) => x.event === "board:error").length, 2);
-});
-
-test("card persistence argument preserves omission and carries explicit nullable clears", async () => {
-  const now = new Date("2030-01-01T00:00:00.000Z");
-  const omitted = buildCardUpdateSet({ title: "Renamed" }, 8, now);
-  assert.deepEqual(omitted, { title: "Renamed", updatedAt: now, version: 8 });
-  assert.equal(Object.hasOwn(omitted, "dueAt"), false);
-
-  const cleared = buildCardUpdateSet({ description: null, dueAt: null }, 9, now);
-  assert.deepEqual(cleared, { description: null, dueAt: null, updatedAt: now, version: 9 });
-});
-
-```
-
-## Exercise4: proposed handler extension
-
-The following additional Node test is a complete proposed extension inside the same test file, using the helpers above. It has not been included in the recorded four-test run. It checks argument forwarding, not the real service's foreign-column rejection. The snapshot includes the source card because the handler locates it before calling moveCard. The field name is targetAfterCardId; neighborCardId is not part of this event contract.
+The following additional Node test is a complete proposed extension inside the same test file, using the helpers already in that file. It is not part of the shipped 12-case suite. It checks argument forwarding, not the real service's foreign-column rejection. The snapshot includes the source card because the handler locates it before calling moveCard. The field name is targetAfterCardId; neighborCardId is not part of this event contract.
 
 ```ts
 test("practice: move arguments reach the service only with a target", async () => {
@@ -175,9 +38,9 @@ test("practice: move arguments reach the service only with a target", async () =
 
 The fake move service accepts the target to isolate the handler contract. It does not establish that col-2 or n exists. That is exactly why the separate storage exercise needs its own valid destination and neighbor records, plus the actual service implementation.
 
-## Exercise6: proposed error-containment extension
+## Exercise 6: proposed error-containment extension
 
-This method also belongs inside the same test file and is not counted in the recorded tests. The inner card:update catch handles the service rejection and emits the fixed message; the outer onAsync wrapper is a broader fallback. The error should produce neither a success broadcast nor raw database details.
+This method also belongs inside the same test file and is not part of the shipped suite. The inner card:update catch handles the service rejection and emits the fixed message; the outer onAsync wrapper is a broader fallback. The error should produce neither a success broadcast nor raw database details.
 
 ```ts
 test("practice: service failure becomes a safe card error", async () => {
@@ -191,7 +54,7 @@ test("practice: service failure becomes a safe card error", async () => {
 });
 ```
 
-## Exercises7-9: model design answers
+## Exercises 7-9: model design answers
 
 For transaction reasoning, identify the database connection at each call. updateCardDetails starts db.transaction and passes tx to appendBoardEvent. The helper increments the board row, inserts the event, reads webhook subscriptions and inserts outbox rows on that executor. An atomic increment avoids allocating two events from the same previously read version, but a single SQL statement does not make unrelated operations transactional. Existing archive, restore, template and role paths pass the database executor without an enclosing transaction. They remain separate repair opportunities. The updateCardDetails mock test does not prove PostgreSQL locking or rollback.
 
@@ -199,4 +62,18 @@ For identity, test the two adapters separately: a Next HTTP request supplies hea
 
 For the neighbor scenario, build boardA with columnsA1/A2, sourceC inA1, and a neighborN in another column or board. Call the real moveCard with A2 as target and N as targetAfterCardId. Assert rejection and compare independent before/after snapshots of card column/order/version, board version, events and outbox. Use a disposable database transaction or a faithful repository adapter; a mock moveCard that always returns success cannot prove its own authorization guard. Also add a positive neighbor inA2 so the fixture demonstrates an allowed move. This is an integration design answer, not an implemented PostgreSQL test.
 
-Review each failure by its first observable side effect. Permission must precede room membership; patch validation must precede the service call; target validation must precede storage mutation. Keep successful and rejected examples together so a blanket refusal cannot pass the suite. Existing empty-patch behavior, concurrent joins, revocation after joining and multi-tab presence require further policy decisions. These limits are useful learning tasks rather than evidence supplied by the four unit tests.
+Review each failure by its first observable side effect. Permission must precede room membership; patch validation must precede the service call; target validation must precede storage mutation. Keep successful and rejected examples together so a blanket refusal cannot pass the suite. Existing empty-patch behavior, concurrent joins, revocation after joining and multi-tab presence require further policy decisions. These limits are useful learning tasks rather than evidence supplied by the unit tests.
+
+## Exercise 7: the exact call-site split
+
+`grep -n "appendBoardEvent(" src/lib/services/board-service.ts` prints the definition (84) and eight calls. Three pass `tx` (309 `createCard`, 426 `moveCard`, 487 `updateCardDetails`); five pass `db` (521 archive, 572 restore, 615 template create, 646 template apply, 678 role change). Note that `applyTemplate` is worse than "not transactional": it calls `createCard` (its own transaction, which already appends a `card_created` event) and then appends a second `template_applied` event outside it, so one user action produces two board versions and a crash between them leaves a card with no `template_applied` record.
+
+## Exercises 11-14: model review comments
+
+**11 - version counters.** *What:* `moveCard` compares `params.expectedBoardVersion` (a `boards.version` value) with `card.version` (`board-service.ts:351-352`). *Impact:* the guard is meaningless in both directions. Board versions increase on every event, so a stale client's board version is usually still larger than any one card's version and the check passes; conversely, a client that emits before `board:state` arrives sends `boardVersion: 0` (the ref overwrite at `useBoardSocket.ts:99`) and is rejected against any card. *Fix:* compare against `boards.version` read in the same query, or drop the board check and rely on the card-version predicate at line 410, which is the real optimistic lock. *Test design:* extract the decision into a pure helper (the same move the course made for `resolveMoveInsertionPoint`) and table-test `(boardVersion, cardVersion, expected)` triples.
+
+**12 - restore scope.** *What:* `restoreCard` writes `columnId: targetColumnId` (line 563) where `targetColumnId` may be the caller-supplied `overrideColumnId` (line 547), and nothing checks that column belongs to `boardId`. The FK at `schema.ts:96-98` only proves the column exists somewhere. *Impact:* an editor of board A who knows a column id from board B can make a board-A card render nowhere on A (its column is not in A's snapshot) - a data-integrity bug and a cross-tenant reference. *Fix:* reuse the `columns.id = ? AND columns.boardId = ?` query from `moveCard` (377-382). *Test design:* integration test with two boards; assert the restore rejects and the card row is unchanged.
+
+**13 - archive and versions.** *What:* `archiveCard`'s `.set` (513-516) has no `version` bump; `updateCardDetails` reads `{ version }` only (460-464) and does not filter `isArchived`. *Impact:* edits to archived cards succeed silently; and since the archive UPDATE (510-519) and `appendBoardEvent(db, ...)` (521) are separate statements without a transaction, a failure in between leaves state with no event. *Fix:* bump `version` in archive/restore, wrap both in `db.transaction` and pass `tx`, and add `eq(cards.isArchived, false)` to the update predicate.
+
+**14 - unconsumed events.** *What:* the server emits `board:event:ack` in seven places (`grep -rn "board:event:ack" src`), but `useBoardSocket` registers listeners only for `connect`, `board:state`, `presence:change`, `board:event`, `board:events-delta`, `board:error` and `disconnect` (`useBoardSocket.ts:73-79`). The delta payload is raw `board_events` rows (`type: "card_moved"`, newest first, `board-service.ts:242-258`), while `applyRemoteEvent` only matches `"card:moved"` (`BoardSurface.tsx:68`). *Impact:* the sender's `baseBoard` is never updated from its own ack (it relies on the optimistic overlay), and reconnect replay changes nothing. Even remote `card:moved` events are applied with `toAfterCardId: null` (`BoardSurface.tsx:74`), so collaborators see moved cards at the bottom of the column until a refresh. *Fix:* map audit rows to the `SocketEvent` union server-side, order ascending, and handle the ack. *Test design:* a pure test of `applyRemoteEvent` would need it exported first - say so in the review rather than claiming coverage.

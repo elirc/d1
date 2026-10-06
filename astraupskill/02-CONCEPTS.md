@@ -35,7 +35,7 @@ compiler tells you where.
 Why it matters beyond syntax: functions that accept `DbTransaction | typeof db`
 can be called *either* inside a transaction or standalone. That flexibility is
 exactly why `appendBoardEvent` had a bug - it was being called with `db` in
-paths that should have passed `tx`. When you see this union in a signature,
+paths that should have passed `tx`. Five call sites still pass `db` today (archive, restore, template create/apply, role change - see exercise 7 in [05](05-PRACTICE.md)). When you see this union in a signature,
 ask at every call site which one is being passed.
 
 ## Presence checks must be uniform

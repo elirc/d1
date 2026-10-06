@@ -1,212 +1,51 @@
 # Code Review Checklists
 
-Use these checklists as a practical review habit. They are written for this codebase and reusable in similar modern web apps with realtime + persistence.
+Each section pairs a review question with what this codebase actually does today, with a `file:line` you can open. Items marked **open** are real defects in the current code; use them as calibration - if your review of a similar change would not have caught them, adjust your checklist. Verified against the source on 2026-10-06.
 
-## Business Logic / Services
+## Services and transactions
 
-What to look for
-- Clear ownership of operations (create/update/move/archive).
-- Transaction boundaries around related writes.
-- Permission checks at the start of commands.
-- Versioning and conflict behavior.
+- **Do related writes share one transaction?** `createCard`, `moveCard` and `updateCardDetails` wrap the entity write and `appendBoardEvent(tx, ...)` in `db.transaction` (`src/lib/services/board-service.ts:288`, `401`, `474`). **Open:** `archiveCard`, `restoreCard`, `createTemplate`, `applyTemplate` and `updateRole` issue separate statements on `db` (calls at 521, 572, 615, 646, 678). A failure after the first write leaves state with no event.
+- **Is work done outside the transaction that the transaction depends on?** **Open:** `createCard` reads the last `orderKey` (279-286) before opening its transaction (288), so two concurrent creates in one column can compute the same key. Its last-card query also does not exclude archived cards.
+- **Is every version check comparing like with like?** **Open:** `moveCard` compares `expectedBoardVersion` with `card.version` (350-353). The card-version predicate in the UPDATE (410) is the check that actually works.
+- **Does every mutation bump the version it should?** **Open:** `archiveCard` and `restoreCard` change the card without touching `cards.version` (510-519, 559-570), so an edit made against the pre-archive version still succeeds.
+- **Is every id scoped to the board?** `createCard` and `moveCard` verify the column belongs to the board (272-277, 377-382) and `resolveMoveInsertionPoint` rejects foreign neighbors. **Open:** `restoreCard` accepts `overrideColumnId` unchecked (546-548).
 
-Common failure modes
-- Missing checks for business rules and role requirements.
-- Incomplete rollback behavior when multi-step updates depend on each other.
-- Silent failures when `expectedVersion` is missing or mismatched.
+## HTTP routes
 
-Good questions
-- “What invariants does this operation guarantee if two users do it at the same time?”
-- “What state is partially updated if one write fails?”
-- “What event/audit record is produced for every state change?”
+- **Do errors map to the right status?** None of the routes catch service errors. `GET /api/boards/:id` (`src/app/api/boards/[boardId]/route.ts:5-10`) lets "Board access denied" escape, so a non-member gets a 500 rather than a 403/404.
+- **Is input validated before the service?** `POST /api/boards` checks only `payload?.title` (`src/app/api/boards/route.ts:8-10`). `?afterVersion=abc` on the events route becomes `Number("abc")` = `NaN` (`events/route.ts:11`), which is falsy, so `listAuditLog` silently returns the whole history.
+- **Are list endpoints bounded?** `listAuditLog` has no `limit` (`board-service.ts:242-258`); the full event history of a busy board is returned on every reconnect delta.
 
-Subtle bugs to spot
-- Updating version without using the new value consistently across payloads.
-- Forgetting soft-delete/archived states when listing or moving entities.
+## Socket handlers
 
-## API Routes / Controllers
+- **Is the payload validated at the boundary?** Only `card:update` uses Zod (`src/lib/socket/actions.ts:19-23`, `255`). `card:create`, `card:archive`, `card:restore`, both template events and `permissions:update` pass raw fields to services (288-366). A missing `boardId` there reaches `getBoardRole` as `undefined`.
+- **Are authorization and transport ordered correctly?** Yes for join: snapshot first, then `socket.join` (128-137). Heartbeat requires prior membership (175). Mutations rely on the service-level role check, which runs on every call.
+- **Is the client told the truth?** `onAsync` turns any thrown error into a generic `board:error` (103-111) - good for not leaking database text. But `board:move-card` swallows non-conflict errors without emitting anything (235-246: the `catch` only emits for `DomainConflictError`, then `return`s), so the client's optimistic move is never corrected.
+- **Is anyone listening?** **Open:** `board:event:ack` is emitted seven times and never subscribed to in `src/hooks` or `src/components`.
 
-What to look for
-- Minimal business logic in routes.
-- Consistent auth/session handling.
-- Explicit input validation and shape checks.
-- Correct status codes and error payloads.
+## Client state
 
-Common failure modes
-- Swallowing service errors with misleading responses.
-- Assuming auth exists without fallback behavior.
-- Not returning up-to-date shapes expected by the client.
+- **Are remote events applied faithfully?** **Open:** `applyRemoteEvent` handles only `card:moved` and inserts at the end of the column (`src/components/board/BoardSurface.tsx:66-78`); create, update, archive, restore and permission events are ignored until a refresh.
+- **Does reconnect replay work?** **Open:** the delta is raw audit rows with `type: "card_moved"` in descending version order (`board-service.ts:242-258`); the client matches `"card:moved"` (`BoardSurface.tsx:68`).
+- **Is the version sent the version meant?** `useBoardSocket`'s `emit` overwrites any `boardVersion` in the payload with its own ref (`src/hooks/useBoardSocket.ts:99`), which is 0 until the first `board:state`.
+- **Is every error a conflict?** All `board:error` events, including validation errors, go to `onConflict`, which shows "Conflict: ..." and refetches the board (`BoardSurface.tsx:138-141`).
+- **Does undo carry concurrency info?** Undo/redo re-emit `board:move-card` without `expectedCardVersion` (251-257, 277-283), so they bypass the card-version check and always win.
 
-Good questions
-- “Does this route expose any internal error details?”
-- “Can client and socket paths diverge in response behavior?”
-- “Are list/get endpoints paginated or guarded against large reads?”
+## Identity and permissions
 
-Subtle bugs to spot
-- Forgetting `await` on async calls while still returning a success response.
-- Inconsistent response for empty vs missing data cases.
+- **Where does identity come from?** Request headers only: `x-user-id`, `x-user-email`, `x-user-name`, `x-user-avatar` (`src/lib/services/auth.ts:14-17`). Anyone who can reach the server can claim any user id.
+- **What happens with no identity?** The code upserts a user with the all-zero UUID (`auth.ts:36-54`), so every anonymous caller shares one account - and becomes `owner` of any board it creates.
+- **Can a non-owner change roles?** No - `updateRole` requires `owner` (`board-service.ts:663-664`). But an owner can demote themselves or the last owner; nothing prevents a board with no owner.
+- **Is the socket server open cross-origin?** `cors: { origin: "*" }` (`server.ts:26`). Combined with header-based identity, any page can drive the API if it can set those headers (browsers will not set custom headers on a plain WebSocket upgrade, but the polling transport and non-browser clients can).
 
-## Database Schema and Persistence
+## Background work
 
-What to look for
-- Stable IDs and foreign key constraints.
-- Index assumptions implied by query patterns.
-- Enum/value ranges for typed role/event values.
-- Nullability and defaults that support migration safety.
+- **Can two instances deliver the same webhook?** Yes. `dispatchOutboxEvents` selects due rows with no lock (`src/lib/outbox/dispatcher.ts:13-17`); with two server processes (the setup the Redis adapter is for), both POST the same row. Delivery is at-least-once; receivers must dedupe on the `id` field.
+- **Do retries stop?** No maximum attempts and no dead-letter state; backoff caps at 10 minutes (line 45). Non-2xx responses are treated as failures (32-34). There is no request timeout, so one hanging endpoint delays the rest of the batch.
+- **Do intervals overlap?** `setInterval` in `server.ts:48-50` fires every 5 s whether or not the previous dispatch finished.
+- **Is presence shared?** No - module-level map (`src/lib/presence/manager.ts:8`); behind a load balancer each instance sees only its own sockets' users.
 
-Common failure modes
-- Storing mutable ordering keys as free-form strings without safeguards.
-- Missing `ON DELETE` behavior for dependent rows.
-- Inconsistent archived/deleted flags across related queries.
+## Tests
 
-Good questions
-- “Which reads rely on implicit defaults?”
-- “Does this schema support the required audit and replay behavior?”
-- “Could any query become expensive as cards/columns grow?”
-
-Subtle bugs to spot
-- Order-by using text fields without clear ranking invariants.
-- Missing timestamps for important mutations.
-
-## Frontend State and UI Behavior
-
-What to look for
-- Source of truth and optimistic updates alignment.
-- Controlled inputs and derived values.
-- Presence/state subscriptions lifecycle cleanup.
-- Conflict and loading states visibility.
-
-Common failure modes
-- Optimistic state diverging from server state after conflicts.
-- Forgetting to clear heartbeat/poll intervals on unmount.
-- Directly mutating arrays/objects before applying immutable updates.
-
-Good questions
-- “What path updates the local state first: optimistic, server patch, or event stream?”
-- “How does the UI recover after a conflict without losing local intent?”
-- “Are remote events idempotent?”
-
-Subtle bugs to spot
-- Using stale closures for socket handlers.
-- Filtering views without preserving base model invariants.
-
-## Async Code / Concurrency / Race Conditions
-
-What to look for
-- Version and stale-check checks.
-- Retry strategy and backoff boundaries.
-- Handling partially completed multi-step async sequences.
-
-Common failure modes
-- Reordering operations due to missing awaits.
-- Double-apply of optimistic updates on event replay.
-- Not clearing overlapping timer loops.
-
-Good questions
-- “Which race condition is this code guarding against?”
-- “What happens if two commands arrive for the same card in <1 ms?”
-- “Is eventual consistency explicit or accidental?”
-
-Subtle bugs to spot
-- Conflict errors not surfaced to users.
-- Event ordering assumptions in socket callbacks.
-
-## Auth / Permissions / Security-Sensitive Paths
-
-What to look for
-- Role checks near mutation boundaries.
-- Session source and trust boundaries.
-- No authorization in client-only handlers.
-
-Common failure modes
-- Assuming UI role checks are enough.
-- Accepting header-based identity without validating transport/source.
-- Missing deny paths for unknown users.
-
-Good questions
-- “Can a viewer execute mutation through socket path even if UI hides controls?”
-- “What is the behavior when identity data is partially missing?”
-- “Do role checks cover all mutation endpoints?”
-
-Subtle bugs to spot
-- Fallback user creation paths that accidentally grant broad access.
-- Inconsistent role enforcement across API and socket paths.
-
-## Realtime or Event-Driven Code
-
-What to look for
-- Event contract stability (`type`, identifiers, versions).
-- Room scoping and selective broadcasting.
-- Failure handling for emit/ack flows.
-
-Common failure modes
-- Broadcasting events that do not include enough fields for deterministic local application.
-- Missing version updates to client trackers.
-- Heartbeat loops leaking or never ending.
-
-Good questions
-- “Can a client recover if it missed events?”
-- “Is event application pure and order-safe?”
-- “How do we avoid replaying duplicate events?”
-
-Subtle bugs to spot
-- Applying events to derived state instead of canonical base state.
-- Emitting local ack even after service failure (or vice versa).
-
-## Error Handling and Observability
-
-What to look for
-- Typed errors or clear class-based separation.
-- Logging for unexpected branches.
-- Retry counters and last-error tracking.
-
-Common failure modes
-- Catching and ignoring meaningful errors.
-- Overly generic messages for users while losing operational context.
-
-Good questions
-- “Which paths can fail without showing recovery instructions?”
-- “Do retries have upper bounds and delays?”
-
-Subtle bugs to spot
-- Swallowing conflict errors and failing to refresh state.
-- Not incrementing attempts for all failure modes.
-
-## Types, Contracts, and Validation
-
-What to look for
-- Shared type definitions for payloads and socket events.
-- Validation at boundary before service calls.
-- Consistency between API response shape and client assumptions.
-
-Common failure modes
-- Event payload drift across producer/consumer files.
-- Overly permissive payload `any` usage.
-- Unvalidated date parsing and timezone assumptions.
-
-Good questions
-- “What is the single source of truth for event and response types?”
-- “Where does parsing happen for stringified `Date`s?”
-- “What happens with unknown fields?”
-
-Subtle bugs to spot
-- Using `as` casts to bypass validation at critical boundaries.
-- Assuming a payload exists for every optional event branch.
-
-## Tests and Missing Coverage
-
-What to look for
-- Conflict branches and unauthorized branches should be tested.
-- Realtime event path plus API fallback coverage.
-- Webhook/outbox failure and backoff behavior.
-
-Common failure modes
-- Testing only happy path.
-- Missing multi-user collision scenarios.
-- Not simulating race conditions in move/apply logic.
-
-Good questions
-- “Do tests prove optimistic + server reconciliation stays consistent?”
-- “What tests cover stale version errors?”
-- “Can we reproduce stale socket state with reconnect in tests?”
-
+- **What is covered?** 12 cases: socket handler ordering and patch semantics with a `FakeSocket` (`tests/socket-actions.test.ts`), and move-position scoping with an in-memory fake (`tests/card-move-position.test.ts`).
+- **What is not?** Anything that needs PostgreSQL: transactions, the version predicate, `appendBoardEvent`, `restoreCard` scoping, the dispatcher. Also the client (`applyRemoteEvent` is not exported, so it cannot be unit-tested without a small refactor). Every **open** item above is untested.
